@@ -3,7 +3,7 @@ async fn pack_directory(directory : String) -> Bytes {
   if @fs.kind(directory, follow_symlink=false) != Directory {
     raise ClientError("Publish a regular directory, not a symbolic link")
   }
-  let files : Array[(String, FixedArray[Byte])] = []
+  let archive = @zip.Archive()
   let mut total = 0
   async fn visit(relative : String) -> Unit {
     let path = if relative.is_empty() {
@@ -22,12 +22,12 @@ async fn pack_directory(directory : String) -> Bytes {
       }
       validate_path(name)
       let source = "\{directory}/\{name}"
-      if files.length() >= 2000 {
+      if archive.entries().length() >= 2000 {
         raise ClientError("Skill exceeds 2000 entries")
       }
       match @fs.kind(source, follow_symlink=false) {
         Directory => {
-          files.push(("\{name}/", []))
+          archive.insert("\{name}/", b"", compression=Store)
           visit(name)
         }
         Regular => {
@@ -35,12 +35,12 @@ async fn pack_directory(directory : String) -> Bytes {
           if size > (MaxExpandedSize - total).to_int64() {
             raise ClientError("Skill exceeds 50 MiB")
           }
-          let data = @fs.read_file(source).binary()
+          let data = @fs.read_binary(source)
           total += data.length()
           if total > MaxExpandedSize {
             raise ClientError("Skill exceeds 50 MiB")
           }
-          files.push((name, data.to_fixedarray()))
+          archive.insert(name, data)
         }
         _ =>
           raise ClientError(
@@ -50,29 +50,26 @@ async fn pack_directory(directory : String) -> Bytes {
     }
   }
   visit("")
-  Bytes::from_array(@fzip.zip_sync_checked(files))
+  @zip.write(archive, max_output_bytes=MaxArchiveSize)
 }
 
 ///|
 pub async fn Archive::extract(self : Archive, directory : String) -> Unit {
   // Reserve a fresh directory before writing; existing files, symlinks and
   // directories are never followed or overwritten.
-  @fs.mkdir(directory, allow_exist=false)
+  @fs.mkdir(directory, allow_existing=false)
   let mut complete = false
-  defer (if !complete { @fs.rmdir(directory, recursive=true) })
-  for (name, bytes) in self.contents {
+  defer (if !complete { @fs.remove(directory, recursive=true) })
+  for entry in self.contents {
+    let name = entry.name()
     let destination = "\{directory}/\{name}"
     if name.has_suffix("/") {
-      @fs.mkdir(destination, recursive=true, allow_exist=true)
+      @fs.mkdir(destination, recursive=true, allow_existing=true)
     } else {
       if name.rev_split_once("/") is Some((parent, _)) {
-        @fs.mkdir("\{directory}/\{parent}", recursive=true, allow_exist=true)
+        @fs.mkdir("\{directory}/\{parent}", recursive=true, allow_existing=true)
       }
-      @fs.write_file(
-        destination,
-        Bytes::from_array(bytes),
-        create_mode=CreateNew,
-      )
+      @fs.write_binary(destination, entry.data(), create_mode=CreateNew)
     }
   }
   complete = true

@@ -1,8 +1,9 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "moonbit-community/skills/skills"
 
 import {
-  "mizchi/semver",
+  "moonbit-community/semver",
+  "moonbitlang/core/archive/zip",
   "moonbitlang/core/json",
 }
 
@@ -11,7 +12,7 @@ pub const MaxArchiveSize : Int32 = 20971520
 
 pub const MaxExpandedSize : Int32 = 52428800
 
-pub fn parse_version(String) -> @semver.SemVer raise InvalidSkill
+pub fn parse_version(String) -> @semver.Version raise InvalidSkill
 
 pub fn valid_name(String) -> Bool
 
@@ -32,7 +33,7 @@ pub suberror InvalidSkill {
 pub struct Archive {
   name : String
   description : String
-  contents : Array[(String, FixedArray[Byte])]
+  contents : ArrayView[@zip.Entry]
 }
 pub async fn Archive::extract(Self, String) -> Unit
 
@@ -42,7 +43,7 @@ pub async fn Client::credentials(Self) -> Credentials?
 pub async fn Client::download(Self, String, output? : String, extract? : String) -> Download
 pub async fn Client::get(Self, String) -> SkillDetail
 pub async fn Client::list(Self) -> Array[Skill]
-pub async fn Client::publish(Self, String, String) -> Publication
+pub async fn Client::publish(Self, String, @semver.Version) -> Publication
 
 pub struct Credentials {
   token : String

@@ -3,11 +3,8 @@ name = "moonbit-community/skills"
 version = "0.2.0"
 
 import {
-  "moonbitlang/async@0.22.5",
-  "moonbitlang/x@0.5.6",
-  "hustcer/fzip@0.8.8",
+  "moonbit-community/semver@0.1.0",
   "moonbit-community/yaml@0.0.8",
-  "mizchi/semver@0.1.2",
   "tonyfettes/url@0.3.5",
 }
 

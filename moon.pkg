@@ -1,6 +1,6 @@
 import {
   "moonbit-community/skills/skills" @client,
-  "moonbitlang/async",
+  "moonbitlang/core/async",
   "moonbitlang/core/argparse",
   "moonbitlang/core/env",
 }

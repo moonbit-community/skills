@@ -1,16 +1,21 @@
 import {
-  "moonbitlang/async/fs",
-  "moonbitlang/async/http",
-  "moonbitlang/async/io",
+  "moonbitlang/core/archive/zip",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/io",
   "moonbitlang/core/buffer",
   "moonbitlang/core/json",
   "moonbitlang/core/encoding/utf8",
-  "moonbitlang/x/encoding/percent",
-  "moonbitlang/x/crypto",
-  "hustcer/fzip",
+  "moonbitlang/core/encoding/percent",
+  "moonbitlang/core/crypto/sha256",
+  "moonbitlang/core/encoding/hex",
   "moonbit-community/yaml",
-  "mizchi/semver",
+  "moonbit-community/semver",
   "tonyfettes/url",
 }
 
 supported_targets = "native+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/archive/zip" ],
+)
