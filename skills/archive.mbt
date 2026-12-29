@@ -59,7 +59,13 @@ pub fn validate_path(path : String) -> Unit raise InvalidSkill {
 }
 
 ///|
-fn metadata(readme : String) -> Json raise InvalidSkill {
+priv struct Metadata {
+  name : String
+  description : String
+}
+
+///|
+fn metadata(readme : String) -> Metadata raise InvalidSkill {
   let lines = readme.split("\n").collect()
   guard lines.length() >= 3 && lines[0].trim_end(chars="\r") == "---" else {
     raise InvalidSkill("SKILL.md must start with YAML frontmatter")
@@ -94,7 +100,7 @@ fn metadata(readme : String) -> Json raise InvalidSkill {
       "description must be a non-empty string of at most 1024 characters",
     )
   }
-  documents[0].to_json()
+  { name, description, }
 }
 
 ///|
@@ -164,9 +170,6 @@ pub fn validate(data : Bytes) -> Archive raise InvalidSkill {
   let readme = @utf8.decode(content) catch {
     _ => raise InvalidSkill("SKILL.md must be valid UTF-8")
   }
-  let meta = metadata(readme)
-  guard meta is { "name": String(name), "description": String(description), .. } else {
-    raise InvalidSkill("Invalid skill metadata")
-  }
+  let { name, description, } = metadata(readme)
   { name, description, contents, }
 }
