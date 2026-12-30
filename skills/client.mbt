@@ -28,14 +28,6 @@ impl Show for ClientError with fn output(self, logger) {
 }
 
 ///|
-fn encode(value : String) -> String {
-  @percent.encode(
-    value,
-    escape_chars=@percent.controls + " !\"#$%&'()*+,:;<=>?@[\\]^`{|}/",
-  )
-}
-
-///|
 pub async fn Client::credentials(self : Client) -> Credentials? {
   let origin = self.origin
   guard self.moon_home is Some(moon_home) else { return None }
@@ -43,7 +35,7 @@ pub async fn Client::credentials(self : Client) -> Credentials? {
   if !@fs.exists(path) {
     return None
   }
-  let contents = @fs.read_file(path).text()
+  let contents = @fs.read_text(path)
   let credentials = @json.parse(contents) catch {
     _ => raise ClientError("Invalid credentials.json. Run moon login again.")
   }
@@ -83,13 +75,13 @@ pub async fn Client::credentials(self : Client) -> Credentials? {
 
 ///|
 fn require_success(
-  response : @http.Response,
+  response : @http.ResponseHeader,
   body : Bytes,
 ) -> Unit raise ClientError {
   if response.code >= 200 && response.code < 300 {
     return
   }
-  let detail = try @json.parse(@fzip.str_from_u8(body.to_fixedarray())) catch {
+  let detail = try @json.parse(@utf8.decode(body)) catch {
     _ => "Request failed"
   } noraise {
     { "detail": String(detail), .. } => detail
@@ -99,13 +91,13 @@ fn require_success(
 }
 
 ///|
-async fn read_bounded(reader : &@io.Reader, limit : Int32) -> Bytes {
+async fn read_bounded(reader : &@io.BinaryReader, limit : Int32) -> Bytes {
   let buffer = @buffer.Buffer()
-  while reader.read_some(max_len=65536) is Some(chunk) {
+  while reader.read() is Some(chunk) {
     if chunk.length() > limit - buffer.length() {
       raise ClientError("Response exceeds size limit")
     }
-    buffer.write_bytes(chunk)
+    buffer.write_bytesview(chunk)
   }
   buffer.to_bytes()
 }
@@ -125,7 +117,7 @@ async fn request_bytes(
     if url.scheme != "https" && url.scheme != "http" {
       raise ClientError("Unsupported HTTP URL")
     }
-    let client = @http.Client(url.origin())
+    let client = @http.ClientConnection(url.origin())
     defer client.close()
     client.request(
       request_method,
@@ -165,9 +157,8 @@ async fn request_bytes(
 pub async fn Client::publish(
   self : Client,
   directory : String,
-  version : String,
+  version : @semver.Version,
 ) -> Publication {
-  ignore(parse_version(version))
   guard self.credentials() is Some(credentials) else {
     raise ClientError(
       "Moon credentials are required to publish. Run moon login for \{self.origin} and provide the Moon home directory.",
@@ -177,7 +168,7 @@ pub async fn Client::publish(
   let data = pack_directory(directory)
   ignore(validate(data))
   let result = request_bytes(
-    "\{self.origin}/api/v0/skills?version=\{encode(version)}",
+    "\{self.origin}/api/v0/skills?version=\{@percent.encode(version.to_string())}",
     1024 * 1024,
     request_method=Post,
     body=data,
@@ -187,10 +178,9 @@ pub async fn Client::publish(
     },
   )
   let publication : Publication = @json.from_json(
-    @json.parse(@fzip.str_from_u8(result.to_fixedarray())),
+    @json.parse(@utf8.decode(result)),
   )
-  if publication.archive_digest !=
-    @crypto.bytes_to_hex_string(@crypto.sha256(data)) {
+  if publication.archive_digest != @hex.encode(@sha256.sum256(data)) {
     raise ClientError("Published archive checksum does not match the upload")
   }
   publication
@@ -199,7 +189,7 @@ pub async fn Client::publish(
 ///|
 pub async fn Client::list(self : Client) -> Array[Skill] {
   let data = request_bytes("\{self.origin}/api/v0/skills", 2 * 1024 * 1024)
-  @json.from_json(@json.parse(@fzip.str_from_u8(data.to_fixedarray())))
+  @json.from_json(@json.parse(@utf8.decode(data)))
 }
 
 ///|
@@ -210,10 +200,10 @@ pub async fn Client::get(self : Client, reference : String) -> SkillDetail {
     raise ClientError("Invalid skill reference; expected OWNER/NAME[@VERSION]")
   }
   let data = request_bytes(
-    "\{self.origin}/api/v0/skills/\{encode(owner.to_owned())}/\{encode(name.to_owned())}",
+    "\{self.origin}/api/v0/skills/\{@percent.encode(owner)}/\{@percent.encode(name)}",
     16 * 1024 * 1024,
   )
-  let payload = @json.parse(@fzip.str_from_u8(data.to_fixedarray()))
+  let payload = @json.parse(@utf8.decode(data))
   guard payload is { "readme": String(readme), "versions": versions, .. } else {
     raise ClientError("Invalid skill response")
   }
@@ -236,7 +226,7 @@ pub async fn Client::download(
   }
   let skill = self.get(reference).skill
   let data = request_bytes(skill.archive_url, MaxArchiveSize)
-  if @crypto.bytes_to_hex_string(@crypto.sha256(data)) != skill.archive_digest {
+  if @hex.encode(@sha256.sum256(data)) != skill.archive_digest {
     raise ClientError("Archive SHA-256 mismatch; nothing was written")
   }
   let archive = validate(data)
@@ -248,7 +238,7 @@ pub async fn Client::download(
     directory
   } else {
     let output = output.unwrap_or("\{skill.name}-\{skill.version}.zip")
-    @fs.write_file(output, data, create_mode=CreateNew)
+    @fs.write_binary(output, data, create_mode=CreateNew)
     output
   }
   { skill, path, }

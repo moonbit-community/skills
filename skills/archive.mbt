@@ -19,7 +19,7 @@ pub const MaxExpandedSize : Int32 = 50 * 1024 * 1024
 pub struct Archive {
   name : String
   description : String
-  contents : Array[(String, FixedArray[Byte])]
+  contents : ArrayView[@zip.Entry]
 }
 
 ///|
@@ -33,14 +33,10 @@ pub fn valid_name(name : String) -> Bool {
 }
 
 ///|
-pub fn parse_version(version : String) -> @semver.SemVer raise InvalidSkill {
-  let parsed = @semver.parse(version) catch {
+pub fn parse_version(version : String) -> @semver.Version raise InvalidSkill {
+  @semver.Version::parse(version) catch {
     _ => raise InvalidSkill("Version must be a complete SemVer, such as 1.0.0")
   }
-  if parsed.to_string() != version {
-    raise InvalidSkill("Version must use canonical SemVer syntax")
-  }
-  parsed
 }
 
 ///|
@@ -63,7 +59,13 @@ pub fn validate_path(path : String) -> Unit raise InvalidSkill {
 }
 
 ///|
-fn metadata(readme : String) -> Json raise InvalidSkill {
+priv struct Metadata {
+  name : String
+  description : String
+}
+
+///|
+fn metadata(readme : String) -> Metadata raise InvalidSkill {
   let lines = readme.split("\n").collect()
   guard lines.length() >= 3 && lines[0].trim_end(chars="\r") == "---" else {
     raise InvalidSkill("SKILL.md must start with YAML frontmatter")
@@ -98,82 +100,53 @@ fn metadata(readme : String) -> Json raise InvalidSkill {
       "description must be a non-empty string of at most 1024 characters",
     )
   }
-  documents[0].to_json()
-}
-
-///|
-// fzip validates ZIP structure and sizes. Inspect the Unix file type as well:
-// published archives must not smuggle symlinks or device entries into unzip tools.
-fn validate_entry_kinds(data : Bytes) -> Unit raise InvalidSkill {
-  fn u16(offset : Int32) -> Int32 {
-    data[offset].to_int() | (data[offset + 1].to_int() << 8)
-  }
-  fn u32(offset : Int32) -> UInt32 {
-    data[offset].to_uint() |
-    (data[offset + 1].to_uint() << 8) |
-    (data[offset + 2].to_uint() << 16) |
-    (data[offset + 3].to_uint() << 24)
-  }
-  let mut end = data.length() - 22
-  while end >= 0 {
-    if u32(end) == 0x06054b50U && end + 22 + u16(end + 20) == data.length() {
-      break
-    }
-    end -= 1
-  }
-  if end < 0 {
-    raise InvalidSkill("Invalid ZIP directory")
-  }
-  let count = u16(end + 10)
-  let offset = u32(end + 16)
-  if count == 65535 || offset > data.length().reinterpret_as_uint() {
-    raise InvalidSkill("ZIP64 archives are not supported")
-  }
-  let mut pos = offset.reinterpret_as_int()
-  for _ in 0..<count {
-    if pos < 0 || pos > data.length() - 46 || u32(pos) != 0x02014b50U {
-      raise InvalidSkill("Invalid ZIP directory entry")
-    }
-    let kind = (u32(pos + 38) >> 16) & 0xf000U
-    if kind != 0U && kind != 0x8000U && kind != 0x4000U {
-      raise InvalidSkill("Only regular files and directories may be published")
-    }
-    pos += 46 + u16(pos + 28) + u16(pos + 30) + u16(pos + 32)
-  }
+  { name, description, }
 }
 
 ///|
 pub fn validate(data : Bytes) -> Archive raise InvalidSkill {
-  if data.length() > MaxArchiveSize {
-    raise InvalidSkill("Archive exceeds 20 MiB")
-  }
-  let input = data.to_fixedarray()
-  let entries = @fzip.unzip_list(input) catch {
-    _ => raise InvalidSkill("Invalid ZIP archive")
-  }
-  if entries.length() > 2000 {
-    raise InvalidSkill("Archive exceeds 2000 entries")
-  }
-  validate_entry_kinds(data)
-  let seen : Map[String, Bool] = Map([])
-  let mut total = 0
-  for entry in entries {
-    validate_path(entry.name)
-    let key = entry.name.trim_end(chars="/").to_owned().to_lower()
-    if seen.contains(key) {
-      raise InvalidSkill("Duplicate archive path: \{entry.name}")
-    }
-    seen[key] = !entry.name.has_suffix("/")
-    if entry.original_size < 0 || entry.original_size > MaxExpandedSize - total {
+  let limits = @zip.ReadLimits(
+    max_package_bytes=MaxArchiveSize,
+    max_entries=2000,
+    max_entry_uncompressed_bytes=MaxExpandedSize,
+    max_total_uncompressed_bytes=MaxExpandedSize,
+  )
+  let archive = @zip.read_all(data, limits~) catch {
+    @zip.ZipError(LimitExceeded(kind=PackageBytes, ..), _) =>
+      raise InvalidSkill("Archive exceeds 20 MiB")
+    @zip.ZipError(LimitExceeded(kind=Entries, ..), _) =>
+      raise InvalidSkill("Archive exceeds 2000 entries")
+    @zip.ZipError(LimitExceeded(..), _) =>
       raise InvalidSkill("Expanded archive exceeds 50 MiB")
+    _ => raise InvalidSkill("Invalid ZIP archive or checksum")
+  }
+  // Core resolves ZIP64 fields. Check the original count and offset markers
+  // in the end record immediately preceding the validated archive comment.
+  let end = data.length() - archive.comment().length() - 22
+  if data[end + 10:] is [u16le(0xffff), ..] ||
+    data[end + 16:] is [u32le(0xffffffff), ..] {
+    raise InvalidSkill("ZIP64 archives are not supported")
+  }
+  let contents = archive.entries()
+  let seen : Map[String, Bool] = Map([])
+  for entry in contents {
+    let kind = (entry.external_attributes() >> 16) & 0xf000U
+    if kind != 0U && kind != 0x8000U && kind != 0x4000U {
+      raise InvalidSkill("Only regular files and directories may be published")
     }
-    total += entry.original_size
-    if entry.name == "SKILL.md" && entry.original_size > 256 * 1024 {
+    let path = entry.name()
+    validate_path(path)
+    let key = path.trim_end(chars="/").to_owned().to_lower()
+    if seen.contains(key) {
+      raise InvalidSkill("Duplicate archive path: \{path}")
+    }
+    seen[key] = !path.has_suffix("/")
+    if path == "SKILL.md" && entry.data().length() > 256 * 1024 {
       raise InvalidSkill("SKILL.md exceeds 256 KiB")
     }
   }
-  for entry in entries {
-    let parts = entry.name.trim_end(chars="/").split("/").collect()
+  for entry in contents {
+    let parts = entry.name().trim_end(chars="/").split("/").collect()
     let mut parent = ""
     for index, part in parts {
       if index == parts.length() - 1 {
@@ -191,28 +164,12 @@ pub fn validate(data : Bytes) -> Archive raise InvalidSkill {
       }
     }
   }
-  let contents = @fzip.unzip_sync(input, opts={ verify_checksum: true, }) catch {
-    _ => raise InvalidSkill("Invalid ZIP archive or checksum")
-  }
-  let mut readme : String? = None
-  for (path, content) in contents {
-    if path.has_suffix("/") {
-      continue
-    }
-    if path == "SKILL.md" {
-      readme = Some(
-        @utf8.decode(Bytes::from_array(content)) catch {
-          _ => raise InvalidSkill("SKILL.md must be valid UTF-8")
-        },
-      )
-    }
-  }
-  guard readme is Some(readme) else {
+  guard archive.get("SKILL.md") is Some(content) else {
     raise InvalidSkill("Archive must contain SKILL.md at its root")
   }
-  let meta = metadata(readme)
-  guard meta is { "name": String(name), "description": String(description), .. } else {
-    raise InvalidSkill("Invalid skill metadata")
+  let readme = @utf8.decode(content) catch {
+    _ => raise InvalidSkill("SKILL.md must be valid UTF-8")
   }
+  let { name, description, } = metadata(readme)
   { name, description, contents, }
 }

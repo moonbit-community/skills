@@ -10,7 +10,7 @@ async fn main {
       Some(("publish", args)) => {
         let result = client.publish(
           args.values["directory"][0],
-          args.values["version"][0],
+          @client.parse_version(args.values["version"][0]),
         )
         println("Published \{result.owner}/\{result.name}@\{result.version}")
       }
